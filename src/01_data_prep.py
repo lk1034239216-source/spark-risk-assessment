@@ -3,11 +3,12 @@
 
 输入：
     - src.config 全局常量与路径
-    - data/raw/ 下的原始股票与市场因素 CSV（或通过 yfinance 拉取）
+    - data/raw/stocks/ 与 data/raw/factors/ 下的离线数据包 CSV
+      （注意离线 CSV 表头为 Date,Open,High,Low,Close,Volume，日期通常为倒序 DD-Mon-YY）
 
 输出（接口 A / B 与统计摘要）：
     - data/processed/stocks_returns.parquet  (首列 date 升序 + N 列股票 float64，无 NaN/Inf)
-    - data/processed/factors_returns.parquet (首列 date 对齐 + 4 列按 FACTOR_SYMBOLS 顺序 float64)
+    - data/processed/factors_returns.parquet (首列 date 对齐 + 3 列按 FACTOR_SYMBOLS=["TLT","CRED","GLD"] 顺序 float64)
     - outputs/tables/data_cleaning_summary.csv
     - outputs/notes/01_data_prep_note.md
 

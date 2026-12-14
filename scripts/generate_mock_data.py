@@ -4,7 +4,7 @@
 严格遵循《项目任务书与接口规范》第 4 节并行开发 Mock 约定：
     - 股票数 N = 100
     - 时间跨度 T = 1250（跳过周末）
-    - 因素数 k = 4（严格按 config.FACTOR_SYMBOLS 顺序）
+    - 因素数 k = 3（严格按 config.FACTOR_SYMBOLS = ["TLT", "CRED", "GLD"] 顺序）
     - 模拟试验次数 M = 10000
 
 安全保护：
@@ -61,7 +61,7 @@ def generate_all_mock_data(force: bool = False) -> None:
         force,
     )
 
-    # 接口 B：市场因素收益率宽表 (T x (1 + 4))
+    # 接口 B：市场因素收益率宽表 (T x (1 + 3))
     factor_data = rng.normal(loc=0.001, scale=0.020, size=(n_days, n_factors)).astype(np.float64)
     factors_df = pd.DataFrame(factor_data, columns=config.FACTOR_SYMBOLS)
     factors_df.insert(0, "date", dates)
@@ -71,7 +71,7 @@ def generate_all_mock_data(force: bool = False) -> None:
         force,
     )
 
-    # 接口 C & D：回归系数矩阵 (N, 13)、标的清单与对称正定协方差矩阵
+    # 接口 C & D：回归系数矩阵 (N, 10)、标的清单与对称正定协方差矩阵
     weights = rng.normal(loc=0.0, scale=0.5, size=(n_stocks, config.NUM_FEATURES)).astype(np.float64)
     means = factor_data.mean(axis=0).astype(np.float64)
     cov = np.cov(factor_data, rowvar=False).astype(np.float64)

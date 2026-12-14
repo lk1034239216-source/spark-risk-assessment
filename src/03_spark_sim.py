@@ -38,9 +38,9 @@ def run_monte_carlo_simulation(
     """可复用的 PySpark 分布式蒙特卡罗模拟核心函数（供本模块主流程与成员 6 压测调用）。
 
     参数:
-        factor_weights: shape (N, 13) 的回归系数矩阵。
-        factor_means: shape (4,) 的市场因素均值向量。
-        factor_cov: shape (4, 4) 的市场因素协方差矩阵。
+        factor_weights: shape (N, 10) 的回归系数矩阵。
+        factor_means: shape (3,) 的市场因素均值向量。
+        factor_cov: shape (3, 3) 的市场因素协方差矩阵。
         num_trials: 蒙特卡罗总试验次数。
         parallelism: Spark 分区数。
         base_seed: 基准随机种子（各分区需派生互异确定性种子）。

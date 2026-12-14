@@ -17,6 +17,8 @@ PROJECT_ROOT: Final[Path] = Path(__file__).resolve().parent.parent
 SRC_DIR: Final[Path] = PROJECT_ROOT / "src"
 DATA_DIR: Final[Path] = PROJECT_ROOT / "data"
 RAW_DATA_DIR: Final[Path] = DATA_DIR / "raw"
+RAW_STOCKS_DIR: Final[Path] = RAW_DATA_DIR / "stocks"
+RAW_FACTORS_DIR: Final[Path] = RAW_DATA_DIR / "factors"
 PROCESSED_DATA_DIR: Final[Path] = DATA_DIR / "processed"
 
 ARTIFACTS_DIR: Final[Path] = PROJECT_ROOT / "artifacts"
@@ -56,14 +58,19 @@ BENCHMARK_RESULTS_PATH: Final[Path] = TABLES_DIR / "benchmark_results.csv"
 # ==============================================================================
 # 2. 全局固定业务与实验参数（严禁个人脚本内私自覆写）
 # ==============================================================================
-START_DATE: Final[str] = "2009-10-23"  # 5 年历史回测起始日期（闭区间）
-END_DATE: Final[str] = "2014-10-23"    # 5 年历史回测截止日期（闭区间）
-MIN_TRADING_DAYS: Final[int] = 1310    # 单只股票最低有效交易日阈值（260 * 5 + 10）
+START_DATE: Final[str] = "2008-12-31"  # 5 年历史回测起始日期（闭区间，匹配离线包）
+END_DATE: Final[str] = "2013-12-31"    # 5 年历史回测截止日期（闭区间，匹配离线包共同末日）
+MIN_TRADING_DAYS: Final[int] = 1250    # 单只股票最低有效交易日阈值（5年 * ~250交易日）
 
-# 4 大市场因素代码（k=4，严格保序：标普500、纳斯达克、30年美债、5年美债）
-FACTOR_SYMBOLS: Final[List[str]] = ["^GSPC", "^IXIC", "^TYX", "^FVX"]
+# 3 大市场因素代码（k=3，严格保序：20+年美债ETF、美国信用债ETF、黄金ETF）
+FACTOR_SYMBOLS: Final[List[str]] = ["TLT", "CRED", "GLD"]
+FACTOR_FILE_MAP: Final[dict[str, str]] = {
+    "TLT": "NASDAQ%3ATLT.csv",
+    "CRED": "NYSEARCA%3ACRED.csv",
+    "GLD": "NYSEARCA%3AGLD.csv",
+}
 NUM_FACTORS: Final[int] = len(FACTOR_SYMBOLS)
-NUM_FEATURES: Final[int] = 3 * NUM_FACTORS + 1  # 13 = 1(截距) + 4(平方) + 4(平方根) + 4(原始)
+NUM_FEATURES: Final[int] = 3 * NUM_FACTORS + 1  # 10 = 1(截距) + 3(平方) + 3(平方根) + 3(原始)
 
 WINDOW_DAYS: Final[int] = 10           # 两周持有期滑动窗口跨度（10 个连续交易日）
 BASE_SEED: Final[int] = 1496           # 蒙特卡罗伪随机数发生器基准种子
@@ -80,7 +87,7 @@ BOOTSTRAP_ITERATIONS: Final[int] = 100
 # ==============================================================================
 MOCK_NUM_STOCKS: Final[int] = 100      # N = 100
 MOCK_NUM_DAYS: Final[int] = 1250       # T = 1250
-MOCK_NUM_FACTORS: Final[int] = 4       # k = 4
+MOCK_NUM_FACTORS: Final[int] = 3       # k = 3
 MOCK_NUM_TRIALS: Final[int] = 10_000   # M = 10000
 
 # ==============================================================================
@@ -101,6 +108,8 @@ def ensure_project_dirs() -> None:
     """确保所有标准数据、模型、输出与报告目录均存在。"""
     for directory in (
         RAW_DATA_DIR,
+        RAW_STOCKS_DIR,
+        RAW_FACTORS_DIR,
         PROCESSED_DATA_DIR,
         MODELS_DIR,
         TRIALS_DIR,
