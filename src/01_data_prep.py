@@ -4,12 +4,11 @@
 输入：
     - src.config 全局常量与路径
     - data/raw/stocks/*.csv        原始股票日线 CSV（Date,Open,High,Low,Close,Volume）
-    - data/raw/fred_*.csv          已下载的市场因素 CSV（FRED 源）
-    - data/raw/GSPC.csv            标普500 因素 CSV（需手动提供，见下方说明）
+    - data/raw/factors/*.csv       市场因素 CSV（TLT/GLD/CRED）
 
 输出（接口 A / B 与统计摘要）：
     - data/processed/stocks_returns.parquet   首列 date 升序 + N 列股票 float64，无 NaN/Inf
-    - data/processed/factors_returns.parquet  首列 date 对齐 + 4 列按 FACTOR_SYMBOLS 顺序 float64
+    - data/processed/factors_returns.parquet  首列 date 对齐 + 3 列因素 float64，无 NaN/Inf
     - outputs/tables/data_cleaning_summary.csv
     - outputs/notes/01_data_prep_note.md
 
@@ -17,12 +16,14 @@
     python -m src.01_data_prep
 
 数据源说明：
-    - 股票数据：data/raw/stocks/ 下的 CSV（来自 sryza/aas 参考仓库 stocks.zip，2972 只）
-    - 因素数据：
-        ^IXIC -> data/raw/fred_^IXIC.csv (FRED NASDAQCOM)
-        ^TYX  -> data/raw/fred_^TYX.csv  (FRED DGS30)
-        ^FVX  -> data/raw/fred_^FVX.csv  (FRED DGS5)
-        ^GSPC -> data/raw/GSPC.csv       (需手动提供，格式：Date,Close 或 observation_date,SP500)
+    - 股票数据：data/raw/stocks/ 下的 CSV（来源：sryza/aas 参考仓库 ch09-risk stocks.zip，
+      Yahoo Finance 历史数据，2000-2013，数据止于 2013-12-31）
+    - 因素数据：data/raw/factors/ 下的 TLT/GLD/CRED（3 个 ETF，数据止于 2013-12-31）
+
+重要数据边界说明：
+    config.END_DATE = 2014-10-23，但实际数据（股票+因素）均止于 2013-12-31。
+    本脚本将有效分析区间裁剪至数据实际覆盖范围（2009-10-23 ~ 2013-12-31），
+    避免 forward-fill 产生虚假平坦数据。
 """
 
 from __future__ import annotations
@@ -42,49 +43,40 @@ from src import config
 # 常量
 # ==============================================================================
 STOCKS_RAW_DIR: Path = config.RAW_DATA_DIR / "stocks"
+FACTORS_RAW_DIR: Path = config.RAW_DATA_DIR / "factors"
 
-# FRED 因素文件映射：config symbol -> (本地文件名, FRED 序列名)
-FRED_FACTOR_FILES: Dict[str, Tuple[str, str]] = {
-    "^IXIC": ("fred_^IXIC.csv", "NASDAQCOM"),
-    "^TYX":  ("fred_^TYX.csv",  "DGS30"),
-    "^FVX":  ("fred_^FVX.csv",  "DGS5"),
+# 因素定义（组长已确认使用 3 因素：TLT/GLD/CRED）
+FACTOR_SYMBOLS: List[str] = ["TLT", "GLD", "CRED"]
+FACTOR_FILES: Dict[str, str] = {
+    "TLT":  "TLT.csv",   # 20+年期美国国债 ETF
+    "GLD":  "GLD.csv",   # 黄金 ETF
+    "CRED": "CRED.csv",  # JPMorgan 信用债券 ETF
 }
 
-# ^GSPC 需要手动提供的文件（用户放置于 data/raw/GSPC.csv）
-GSPC_LOCAL_FILE: str = "GSPC.csv"
-
 START_DT = datetime.strptime(config.START_DATE, "%Y-%m-%d")
-END_DT   = datetime.strptime(config.END_DATE,   "%Y-%m-%d")
+END_DT_CONFIG = datetime.strptime(config.END_DATE, "%Y-%m-%d")
 
 
 # ==============================================================================
 # 日期解析
 # ==============================================================================
 def _parse_stock_date(s: str) -> Optional[datetime]:
-    """解析股票 CSV 日期，格式如 '31-Dec-13'。"""
+    """解析股票/因素 CSV 日期，格式如 '31-Dec-13'。"""
     for fmt in ("%d-%b-%y", "%d-%b-%Y"):
         try:
-            return datetime.strptime(s.strip(), fmt)
+            return datetime.strptime(str(s).strip(), fmt)
         except ValueError:
             continue
     return None
 
 
-def _parse_fred_date(s: str) -> Optional[datetime]:
-    """解析 FRED CSV 日期，格式如 '2009-10-23'。"""
-    try:
-        return datetime.strptime(s.strip(), "%Y-%m-%d")
-    except ValueError:
-        return None
-
-
 # ==============================================================================
 # 数据加载
 # ==============================================================================
-def load_stock_csv(path: Path) -> Optional[pd.DataFrame]:
+def load_ohlc_csv(path: Path) -> Optional[pd.DataFrame]:
     """
-    加载单只股票 CSV，返回升序排列的 DataFrame（index=date, col='close'）。
-    股票 CSV 格式：Date,Open,High,Low,Close,Volume（降序）
+    加载单只股票或因素 CSV（Date,Open,High,Low,Close,Volume 格式）。
+    返回升序排列的 DataFrame（index=DatetimeIndex, col='close'）。
     """
     try:
         df = pd.read_csv(path)
@@ -100,122 +92,33 @@ def load_stock_csv(path: Path) -> Optional[pd.DataFrame]:
         return None
 
     df = df[["date", "Close"]].rename(columns={"Close": "close"})
+    df["close"] = pd.to_numeric(df["close"], errors="coerce")
+    df = df.dropna(subset=["close"])
     df = df.sort_values("date").set_index("date")
-    # 去重（保留最后出现的）
-    df = df[~df.index.duplicated(keep="last")]
-    return df
-
-
-def load_fred_csv(path: Path, value_col: str) -> Optional[pd.DataFrame]:
-    """
-    加载 FRED CSV，返回升序 DataFrame（index=date, col='close'）。
-    FRED CSV 格式：observation_date,VALUE（升序）
-    """
-    try:
-        df = pd.read_csv(path)
-    except Exception:
-        return None
-
-    if df.empty:
-        return None
-
-    # FRED 文件列名可能是 observation_date 或序列名
-    date_col = df.columns[0]
-    val_col = df.columns[1] if len(df.columns) > 1 else None
-    if val_col is None:
-        return None
-
-    df["date"] = df[date_col].apply(_parse_fred_date)
-    df = df.dropna(subset=["date"])
-    if df.empty:
-        return None
-
-    # 值列可能有 "." 表示缺失
-    df["close"] = pd.to_numeric(df[val_col], errors="coerce")
-    df = df.dropna(subset=["close"])
-    df = df[["date", "close"]].sort_values("date").set_index("date")
-    df = df[~df.index.duplicated(keep="last")]
-    return df
-
-
-def load_gspc_csv(path: Path) -> Optional[pd.DataFrame]:
-    """
-    加载用户提供的标普500 CSV。
-    支持格式：
-      - Date,Close（Yahoo 风格）
-      - observation_date,SP500（FRED 风格）
-      - Date,Open,High,Low,Close,Volume（完整 Yahoo 风格）
-    """
-    if not path.exists():
-        return None
-
-    try:
-        df = pd.read_csv(path)
-    except Exception:
-        return None
-
-    if df.empty:
-        return None
-
-    # 自动识别日期列和收盘价列
-    date_col = None
-    close_col = None
-    for c in df.columns:
-        cl = c.lower().strip()
-        if cl in ("date", "observation_date"):
-            date_col = c
-        elif cl in ("close", "adj close", "sp500", "value"):
-            close_col = c
-
-    if date_col is None or close_col is None:
-        # 尝试按位置：第一列日期，找含 Close 的列
-        date_col = df.columns[0]
-        for c in df.columns:
-            if "close" in c.lower():
-                close_col = c
-                break
-        if close_col is None and len(df.columns) >= 5:
-            close_col = df.columns[4]  # 通常 Close 在第5列
-
-    if date_col is None or close_col is None:
-        return None
-
-    # 尝试多种日期格式
-    def try_parse(s):
-        for fmt in ("%Y-%m-%d", "%d-%b-%y", "%d-%b-%Y", "%m/%d/%Y"):
-            try:
-                return datetime.strptime(str(s).strip(), fmt)
-            except ValueError:
-                continue
-        return None
-
-    df["date"] = df[date_col].apply(try_parse)
-    df = df.dropna(subset=["date"])
-    if df.empty:
-        return None
-
-    df["close"] = pd.to_numeric(df[close_col], errors="coerce")
-    df = df.dropna(subset=["close"])
-    df = df[["date", "close"]].sort_values("date").set_index("date")
     df = df[~df.index.duplicated(keep="last")]
     return df
 
 
 # ==============================================================================
-# 清洗：trimToRegion + fillInHistory
+# 清洗：trimToRegion + fillInHistory（对应原书 RunRisk.scala）
 # ==============================================================================
 def trim_to_region(df: pd.DataFrame, start: datetime, end: datetime) -> pd.DataFrame:
-    """截取到 [start, end] 闭区间（对应原书 trimToRegion）。"""
+    """截取到 [start, end] 闭区间。"""
     return df.loc[(df.index >= start) & (df.index <= end)]
 
 
 def fill_in_history(df: pd.DataFrame, full_range: pd.DatetimeIndex) -> pd.DataFrame:
     """
-    用前一交易日收盘价填充缺失日期（对应原书 fillInHistory）。
-    跳过周末：full_range 只含交易日（由调用方保证）。
+    用前一交易日收盘价填充缺失日期（forward-fill）。
+    full_range 为统一交易日基准（跳过周末）。
+    序列开头的 NaN 用第一个有效值回填。
     """
     df = df.reindex(full_range)
     df["close"] = df["close"].ffill()
+    # 开头无法 ffill 的用第一个有效值回填
+    first_valid = df["close"].dropna()
+    if not first_valid.empty:
+        df["close"] = df["close"].fillna(first_valid.iloc[0])
     return df
 
 
@@ -225,7 +128,7 @@ def build_trading_calendar(start: datetime, end: datetime) -> pd.DatetimeIndex:
 
 
 # ==============================================================================
-# 收益率计算
+# 收益率计算（对应原书 twoWeekReturns：10 日滑动窗口）
 # ==============================================================================
 def compute_returns(prices: pd.Series, window: int) -> pd.Series:
     """
@@ -235,6 +138,37 @@ def compute_returns(prices: pd.Series, window: int) -> pd.Series:
     prev = prices.shift(window)
     ret = (prices - prev) / prev
     return ret
+
+
+# 收益率异常值阈值（拆股/送股未复权会产生 |r|>1 的假极端值）
+# 全局分位数 winsorize：所有股票共享一个边界，避免逐列分位数被极端值自身拉高
+RET_WINSOR_QLOW: float = 0.005
+RET_WINSOR_QHIGH: float = 0.995
+# 硬阈值兜底：单期收益率超过此值必为拆股/送股假象（正常股票两周波动极少超±50%）
+RET_HARD_CAP: float = 1.0
+
+
+def winsorize_returns(df: pd.DataFrame) -> Tuple[pd.DataFrame, int, float, float]:
+    """
+    对收益率宽表做 winsorize（缩尾）：将超出全局 [qlow, qhigh] 分位数的值截断到边界，
+    再用硬阈值 RET_HARD_CAP 兜底截断。
+    主要用于处理拆股/送股未复权导致的假极端值（|r|>1）。
+    返回 (处理后的df, 被截断的单元格数, 下界, 上界)。
+    """
+    data = df.iloc[:, 1:]  # 除 date 外的数值列
+    # 全局分位数（所有股票所有日期共享一个边界）
+    flat = data.to_numpy().ravel()
+    flat = flat[np.isfinite(flat)]
+    qlow = float(np.quantile(flat, RET_WINSOR_QLOW))
+    qhigh = float(np.quantile(flat, RET_WINSOR_QHIGH))
+    # 全局分位数 + 硬阈值兜底
+    lo = max(qlow, -RET_HARD_CAP)
+    hi = min(qhigh, RET_HARD_CAP)
+    clipped = data.clip(lower=lo, upper=hi)
+    n_clipped = int((clipped != data).sum().sum())
+    out = df.copy()
+    out.iloc[:, 1:] = clipped
+    return out, n_clipped, lo, hi
 
 
 # ==============================================================================
@@ -247,55 +181,50 @@ def main() -> None:
     print("模块 01：数据获取、清洗与时间序列对齐")
     print("=" * 60)
 
-    # ---- 1. 构建统一交易日基准 ----
-    trading_cal = build_trading_calendar(START_DT, END_DT)
-    print(f"\n[1] 交易日基准: {config.START_DATE} ~ {config.END_DATE}, "
-          f"共 {len(trading_cal)} 个交易日")
+    # ---- 0. 因素定义 ----
+    print(f"\n[0] 因素定义: {FACTOR_SYMBOLS}")
 
-    # ---- 2. 加载市场因素 ----
-    print("\n[2] 加载市场因素...")
+    # ---- 1. 加载因素，确定有效日期边界 ----
+    print("\n[1] 加载市场因素...")
     factor_prices: Dict[str, pd.DataFrame] = {}
+    factor_last_dates: List[datetime] = []
 
-    # 2a. FRED 因素（已下载）
-    for symbol, (filename, fred_name) in FRED_FACTOR_FILES.items():
-        fpath = config.RAW_DATA_DIR / filename
+    for sym in FACTOR_SYMBOLS:
+        fpath = FACTORS_RAW_DIR / FACTOR_FILES[sym]
         if not fpath.exists():
-            print(f"  [WARN] 缺失: {fpath}，请先下载 FRED {fred_name} 数据")
-            continue
-        df = load_fred_csv(fpath, fred_name)
+            print(f"  [ERROR] 缺失: {sym} -> {fpath}")
+            sys.exit(1)
+        df = load_ohlc_csv(fpath)
         if df is None or df.empty:
-            print(f"  [WARN] 加载失败: {filename}")
-            continue
-        df = trim_to_region(df, START_DT, END_DT)
-        df = fill_in_history(df, trading_cal)
-        factor_prices[symbol] = df
-        print(f"  [OK] {symbol} ({fred_name}): {len(df)} rows, "
+            print(f"  [ERROR] 加载失败: {fpath}")
+            sys.exit(1)
+        factor_prices[sym] = df
+        factor_last_dates.append(df.index.max())
+        print(f"  [OK] {sym}: {len(df)} rows, "
               f"range [{df.index[0].date()}, {df.index[-1].date()}]")
 
-    # 2b. ^GSPC（用户手动提供）
-    gspc_path = config.RAW_DATA_DIR / GSPC_LOCAL_FILE
-    if gspc_path.exists():
-        df = load_gspc_csv(gspc_path)
-        if df is not None and not df.empty:
-            df = trim_to_region(df, START_DT, END_DT)
-            df = fill_in_history(df, trading_cal)
-            factor_prices["^GSPC"] = df
-            print(f"  [OK] ^GSPC: {len(df)} rows, "
-                  f"range [{df.index[0].date()}, {df.index[-1].date()}]")
-        else:
-            print(f"  [WARN] ^GSPC 文件存在但加载失败: {gspc_path}")
-    else:
-        print(f"  [MISSING] ^GSPC 数据文件不存在: {gspc_path}")
-        print(f"            请将标普500数据保存为 {gspc_path} 后重新运行")
+    # 有效结束日期 = min(config.END_DATE, 各因素最后日期)
+    # 避免 forward-fill 到数据缺失区间产生虚假平坦数据
+    data_end = min(factor_last_dates)
+    effective_end = min(END_DT_CONFIG, data_end)
+    print(f"\n  数据实际截止: {data_end.date()}")
+    print(f"  config.END_DATE: {END_DT_CONFIG.date()}")
+    print(f"  有效分析区间: {config.START_DATE} ~ {effective_end.date()}")
 
-    # 检查因素完整性
-    missing_factors = [s for s in config.FACTOR_SYMBOLS if s not in factor_prices]
-    if missing_factors:
-        print(f"\n  [ERROR] 缺失因素: {missing_factors}")
-        print(f"  请提供缺失数据后重新运行。当前仅处理 {len(factor_prices)}/{len(config.FACTOR_SYMBOLS)} 个因素。")
-        # 不中断，但记录到 summary
-    else:
-        print(f"\n  [OK] 全部 {len(config.FACTOR_SYMBOLS)} 个因素加载完成")
+    if effective_end < END_DT_CONFIG:
+        print(f"  ⚠ 数据止于 {data_end.date()}，早于 config.END_DATE，"
+              f"实际区间缩短 {((END_DT_CONFIG - data_end).days)} 天")
+
+    # ---- 2. 构建统一交易日基准 ----
+    trading_cal = build_trading_calendar(START_DT, effective_end)
+    print(f"\n[2] 交易日基准: {len(trading_cal)} 个交易日 "
+          f"({trading_cal[0].date()} ~ {trading_cal[-1].date()})")
+
+    # 因素 trim + fillInHistory
+    for sym in list(factor_prices.keys()):
+        df = trim_to_region(factor_prices[sym], START_DT, effective_end)
+        df = fill_in_history(df, trading_cal)
+        factor_prices[sym] = df
 
     # ---- 3. 加载股票数据 ----
     print("\n[3] 加载股票数据...")
@@ -313,32 +242,22 @@ def main() -> None:
 
     for fpath in stock_files:
         symbol = fpath.stem
-        df = load_stock_csv(fpath)
+        df = load_ohlc_csv(fpath)
         if df is None or df.empty:
             skipped_no_data += 1
             continue
 
         # ① 按【原始全历史】长度过滤（对应原书 filter(_.size >= 260*5+10)）
-        #    注意：必须在 trimToRegion 之前判断，否则数据止于 2013 的股票会被误杀
+        #    必须在 trimToRegion 之前判断
         if len(df) < config.MIN_TRADING_DAYS:
             skipped_insufficient += 1
             continue
 
-        # ② 截取到 [START_DATE, END_DATE]（trimToRegion）
-        df = trim_to_region(df, START_DT, END_DT)
+        # ② 截取到有效区间（trimToRegion）
+        df = trim_to_region(df, START_DT, effective_end)
 
         # ③ 填充缺失交易日（fillInHistory）
         df = fill_in_history(df, trading_cal)
-
-        # 检查填充后是否仍有 NaN（开头可能无法 ffill）
-        nan_count = df["close"].isna().sum()
-        if nan_count > 0:
-            # 用第一个有效值回填开头
-            first_valid = df["close"].dropna()
-            if first_valid.empty:
-                skipped_insufficient += 1
-                continue
-            df["close"] = df["close"].fillna(first_valid.iloc[0])
 
         stock_prices[symbol] = df
 
@@ -364,27 +283,23 @@ def main() -> None:
     stocks_ret_raw = pd.DataFrame(stock_ret_dict)
     stocks_ret_raw.index.name = "date"
 
-    # 因素收益率宽表（严格按 FACTOR_SYMBOLS 顺序）
+    # 因素收益率宽表（按 FACTOR_SYMBOLS 顺序）
     factor_ret_dict: Dict[str, pd.Series] = {}
-    for symbol in config.FACTOR_SYMBOLS:
-        if symbol not in factor_prices:
-            print(f"  [WARN] 因素 {symbol} 缺失，跳过")
-            continue
-        df = factor_prices[symbol]
+    for sym in FACTOR_SYMBOLS:
+        df = factor_prices[sym]
         ret = compute_returns(df["close"], config.WINDOW_DAYS)
-        factor_ret_dict[symbol] = ret
+        factor_ret_dict[sym] = ret
 
     factors_ret_raw = pd.DataFrame(factor_ret_dict)
     factors_ret_raw.index.name = "date"
 
-    # ---- 日期对齐：取公共日期基准，缺收益位置填 0.0（不剔行）----
-    # 因素表日期是完整基准（已 fillInHistory），股票表以此为基准对齐
+    # ---- 日期对齐：取公共日期，去掉前 WINDOW_DAYS 行 ----
     common_dates = factors_ret_raw.index.intersection(stocks_ret_raw.index)
     common_dates = common_dates.sort_values()
     # 去掉前 WINDOW_DAYS 行（收益率需要窗口）
     common_dates = common_dates[config.WINDOW_DAYS:]
 
-    print(f"  公共日期数: {len(common_dates)}")
+    print(f"  公共日期数（去窗口后）: {len(common_dates)}")
 
     # 股票表：按公共日期对齐，NaN/Inf 填 0.0
     stocks_aligned = stocks_ret_raw.loc[common_dates].copy()
@@ -394,6 +309,12 @@ def main() -> None:
     stocks_aligned = stocks_aligned.astype(np.float64)
     if nan_count > 0 or inf_count > 0:
         print(f"  [INFO] 股票收益率中 {nan_count} 个 NaN + {inf_count} 个 Inf 已填为 0.0")
+
+    # Winsorize：截断拆股/送股未复权导致的假极端值
+    stocks_aligned, n_winsorized, w_lo, w_hi = winsorize_returns(stocks_aligned)
+    if n_winsorized > 0:
+        print(f"  [INFO] 股票收益率 winsorize: {n_winsorized} 个极端值已截断 "
+              f"(全局边界 [{w_lo:.4f}, {w_hi:.4f}])")
 
     # 因素表：按公共日期对齐，NaN/Inf 填 0.0
     factors_aligned = factors_ret_raw.loc[common_dates].copy()
@@ -408,8 +329,8 @@ def main() -> None:
     factors_ret_df = factors_aligned.reset_index()
     factors_ret_df.columns.name = None
     factors_ret_df["date"] = factors_ret_df["date"].dt.strftime("%Y-%m-%d")
-    # 确保因素列顺序严格为 FACTOR_SYMBOLS
-    factor_cols_ordered = ["date"] + [s for s in config.FACTOR_SYMBOLS if s in factors_ret_df.columns]
+    # 确保因素列顺序与 FACTOR_SYMBOLS 一致
+    factor_cols_ordered = ["date"] + [s for s in FACTOR_SYMBOLS if s in factors_ret_df.columns]
     factors_ret_df = factors_ret_df[factor_cols_ordered]
 
     # 验证日期逐行一致
@@ -425,8 +346,10 @@ def main() -> None:
     factors_has_inf = np.isinf(factors_ret_df.iloc[:, 1:].to_numpy()).any()
 
     T = len(stocks_ret_df)
-    print(f"  股票收益率表: {T} 行 x {stocks_ret_df.shape[1]-1} 列股票")
-    print(f"  因素收益率表: {T} 行 x {factors_ret_df.shape[1]-1} 列因素")
+    N = stocks_ret_df.shape[1] - 1
+    k = factors_ret_df.shape[1] - 1
+    print(f"  股票收益率表: {T} 行 x {N} 列股票")
+    print(f"  因素收益率表: {T} 行 x {k} 列因素")
     print(f"  日期对齐校验: {'通过' if not date_mismatch else '失败'}")
     print(f"  NaN 检查: {'通过' if not (stocks_has_nan or factors_has_nan) else '存在'}")
     print(f"  Inf 检查: {'通过' if not (stocks_has_inf or factors_has_inf) else '存在'}")
@@ -445,12 +368,12 @@ def main() -> None:
     # ---- 6. 清洗统计表 ----
     print("\n[6] 生成清洗统计表...")
 
-    # 计算缺失填补比例（估算：交易日基准长度 vs 股票原始平均长度）
+    # 缺失填补比例估算
     fill_ratio = 0.0
     if stock_prices:
-        orig_lens = [len(df) for df in stock_prices.values()]
-        avg_orig = sum(orig_lens) / len(orig_lens)
-        fill_ratio = max(0.0, (len(trading_cal) - avg_orig) / len(trading_cal))
+        orig_lens = [len(trim_to_region(df, START_DT, effective_end)) for df in stock_prices.values()]
+        avg_in_range = sum(orig_lens) / len(orig_lens) if orig_lens else 0
+        fill_ratio = max(0.0, (len(trading_cal) - avg_in_range) / len(trading_cal))
 
     summary_data = {
         "metric": [
@@ -458,18 +381,21 @@ def main() -> None:
             "valid_stock_count_N",
             "filtered_out_no_data",
             "filtered_out_insufficient_days",
-            "start_date",
-            "end_date",
+            "config_start_date",
+            "config_end_date",
+            "effective_start_date",
+            "effective_end_date",
+            "data_actual_end_date",
             "trading_days_T",
             "return_window_days",
-            "factor_count",
-            "factors_loaded",
-            "factors_missing",
-            "missing_fill_ratio_est",
+            "factor_symbols",
+            "factor_count_k",
             "stocks_rows",
             "stocks_cols",
             "factors_rows",
             "factors_cols",
+            "missing_fill_ratio_est",
+            "winsorized_cells",
             "date_alignment_check",
             "nan_check",
             "inf_check",
@@ -481,16 +407,19 @@ def main() -> None:
             skipped_insufficient,
             config.START_DATE,
             config.END_DATE,
+            trading_cal[0].strftime("%Y-%m-%d"),
+            trading_cal[-1].strftime("%Y-%m-%d"),
+            data_end.strftime("%Y-%m-%d"),
             T,
             config.WINDOW_DAYS,
-            config.NUM_FACTORS,
-            len(factor_prices),
-            len(missing_factors),
+            "|".join(FACTOR_SYMBOLS),
+            k,
+            T,
+            N,
+            T,
+            k,
             f"{fill_ratio:.4f}",
-            stocks_ret_df.shape[0],
-            stocks_ret_df.shape[1] - 1,
-            factors_ret_df.shape[0],
-            factors_ret_df.shape[1] - 1,
+            n_winsorized,
             "PASS" if not date_mismatch else "FAIL",
             "PASS" if not (stocks_has_nan or factors_has_nan) else "FAIL",
             "PASS" if not (stocks_has_inf or factors_has_inf) else "FAIL",
@@ -509,31 +438,43 @@ def main() -> None:
 ## 数据来源
 
 - **股票数据**：`data/raw/stocks/` 下 {raw_stock_count} 只股票日线 CSV（来源：sryza/aas 参考仓库 ch09-risk stocks.zip，Yahoo Finance 历史数据，2000-2013）。
-- **市场因素**：4 个因素（{', '.join(config.FACTOR_SYMBOLS)}），其中 ^IXIC/^TYX/^FVX 来自 FRED（NASDAQCOM/DGS30/DGS5），^GSPC 由手动提供。
+- **市场因素**：{', '.join(FACTOR_SYMBOLS)}（TLT=20+年国债ETF、GLD=黄金ETF、CRED=信用债ETF），数据止于 2013-12-31。
+
+## 因素说明
+
+本模块使用 3 因素（TLT/GLD/CRED），组长已确认。config.FACTOR_SYMBOLS 待组长更新。
+
+## 数据边界说明
+
+config.END_DATE = 2014-10-23，但股票与因素数据均止于 **2013-12-31**。为避免 forward-fill 产生虚假平坦数据，有效分析区间裁剪至 **{trading_cal[0].date()} ~ {trading_cal[-1].date()}**（{len(trading_cal)} 个交易日）。
 
 ## 过滤规则
 
-1. 截取 {config.START_DATE} ~ {config.END_DATE} 闭区间（trimToRegion）。
-2. 过滤历史数据不足 {config.MIN_TRADING_DAYS} 个交易日的股票（MIN_TRADING_DAYS = 260×5+10）。
+1. 按原始全历史长度过滤：>= {config.MIN_TRADING_DAYS} 个交易日（对应原书 `filter(_.size >= 260*5+10)`，在 trimToRegion 之前执行）。
+2. 截取到有效区间（trimToRegion）。
 3. 原始 {raw_stock_count} 只 → 有效 {valid_stock_count} 只（跳过无数据 {skipped_no_data} 只、数据不足 {skipped_insufficient} 只）。
 
 ## 缺失填补方法
 
-- 以交易日序列（跳过周末）为基准，用前一交易日收盘价前向填充（fillInHistory）。
-- 序列开头无法前向填充时用第一个有效值回填。
+以交易日序列（跳过周末）为基准，用前一交易日收盘价前向填充（fillInHistory）。序列开头无法前向填充时用第一个有效值回填。
 
 ## 收益率计算
 
-- 滑动窗口 {config.WINDOW_DAYS} 个交易日（≈2周），公式：`(P[t] - P[t-{config.WINDOW_DAYS}]) / P[t-{config.WINDOW_DAYS}]`。
-- 前 {config.WINDOW_DAYS} 行收益率为 NaN，已剔除。
+滑动窗口 {config.WINDOW_DAYS} 个交易日（≈2周），公式：`(P[t] - P[t-{config.WINDOW_DAYS}]) / P[t-{config.WINDOW_DAYS}]`。前 {config.WINDOW_DAYS} 行收益率为 NaN，已剔除。
+
+## 异常值处理（Winsorize）
+
+原始股价数据未做复权，拆股/送股日会产生 |r|>1 的假极端收益率（如单期+44900%）。对股票收益率表按 0.5%/99.5% 分位数做 winsorize（缩尾）截断，共处理 {n_winsorized} 个极端值，保留 99% 真实波动。因素收益率无此问题（ETF 波动平稳），未做截断。
 
 ## 清洗统计
 
+- 有效股票数 N = {N}
 - 交易日数 T = {T}（去头尾窗口后）
-- 股票收益率表：{stocks_ret_df.shape[0]} 行 × {stocks_ret_df.shape[1]-1} 列
-- 因素收益率表：{factors_ret_df.shape[0]} 行 × {factors_ret_df.shape[1]-1} 列
+- 因素数 k = {k}（{', '.join(FACTOR_SYMBOLS)}）
+- 股票收益率表：{T} 行 × {N} 列
+- 因素收益率表：{T} 行 × {k} 列
 - 日期对齐校验：{'通过' if not date_mismatch else '失败'}
-- NaN/Inf 检查：{'通过' if not (nan_mask.any() or inf_mask.any()) else '已清理'}
+- NaN/Inf 检查：{'通过' if not (stocks_has_nan or factors_has_nan or stocks_has_inf or factors_has_inf) else '已清理'}
 """
 
     config.NOTES_DIR.mkdir(parents=True, exist_ok=True)
@@ -547,10 +488,8 @@ def main() -> None:
     print("=" * 60)
     print(f"  有效股票数 N: {valid_stock_count}")
     print(f"  交易日数 T:   {T}")
-    print(f"  因素加载:     {len(factor_prices)}/{len(config.FACTOR_SYMBOLS)}")
-    if missing_factors:
-        print(f"  ⚠ 缺失因素:    {missing_factors}")
-        print(f"    请提供数据后重新运行以生成完整输出")
+    print(f"  因素数 k:     {k} ({', '.join(FACTOR_SYMBOLS)})")
+    print(f"  有效区间:     {trading_cal[0].date()} ~ {trading_cal[-1].date()}")
 
 
 if __name__ == "__main__":
