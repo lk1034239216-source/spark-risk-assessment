@@ -1,5 +1,7 @@
 # 基于 PySpark 与蒙特卡罗模拟的金融风险评估（VaR / CVaR）
 
+> **团队官方仓库**：<https://github.com/lk1034239216-source/spark-risk-assessment>
+
 本项目为《大数据技术原理与应用》课程设计 **7 人协作工程仓库**（1 名组长 + 6 名开发成员），参考《Spark 高级数据分析》（第 9 章 金融风险分析）与 [sryza/aas `ch09-risk`](https://github.com/sryza/aas)，将原书 Scala + Spark 体系整体迁移至 **Python 3.10+ / PySpark 3.x** 生态，完成历史金融数据清洗对齐、非线性特征工程与批量 OLS 回归、PySpark 分布式蒙特卡罗模拟、Bootstrap 置信区间与 Kupiec POF 回测、模型改进对照实验及 Spark 性能压测分析。
 
 ---
@@ -146,6 +148,8 @@ python -m src.06_benchmark
 ---
 
 ## 6. Git 协作与代码提交规范
+
+* **远程仓库**：`https://github.com/lk1034239216-source/spark-risk-assessment.git`
 
 1. **分支管理**：
    * `main` 分支受保护，仅由组长合并经过验收的 PR。
