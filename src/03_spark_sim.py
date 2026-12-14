@@ -35,7 +35,7 @@ def run_monte_carlo_simulation(
     spark: Optional[Any] = None,
     save_trials: bool = True,
 ) -> Dict[str, Any]:
-    """可复用的 PySpark 分布式蒙特卡罗模拟核心函数（供本模块主流程与成员 5 压测调用）。
+    """可复用的 PySpark 分布式蒙特卡罗模拟核心函数（供本模块主流程与成员 6 压测调用）。
 
     参数:
         factor_weights: shape (N, 13) 的回归系数矩阵。
@@ -46,7 +46,7 @@ def run_monte_carlo_simulation(
         base_seed: 基准随机种子（各分区需派生互异确定性种子）。
         alpha: 风险分位数阈值（默认 0.05）。
         spark: 可选的已有 SparkSession；若为 None 则在函数内创建并管理。
-        save_trials: 是否将 trials 写入 config.TRIALS_PATH（成员 5 压测时通常设为 False）。
+        save_trials: 是否将 trials 写入 config.TRIALS_PATH（成员 6 压测时通常设为 False）。
 
     返回:
         包含 num_trials, parallelism, base_seed, alpha, var_5pct, cvar_5pct, runtime_sec 的字典。

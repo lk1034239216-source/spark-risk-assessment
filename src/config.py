@@ -31,25 +31,26 @@ NOTES_DIR: Final[Path] = OUTPUTS_DIR / "notes"
 REPORT_DIR: Final[Path] = PROJECT_ROOT / "report"
 REPORT_FIGURES_DIR: Final[Path] = REPORT_DIR / "figures"
 
-# 接口 A & B：清洗对齐后的收益率宽表（成员 1 输出 -> 成员 2, 4 输入）
+# 接口 A & B：清洗对齐后的收益率宽表（成员 1 输出 -> 成员 2, 4, 5 输入）
 STOCKS_RETURNS_PATH: Final[Path] = PROCESSED_DATA_DIR / "stocks_returns.parquet"
 FACTORS_RETURNS_PATH: Final[Path] = PROCESSED_DATA_DIR / "factors_returns.parquet"
 
-# 接口 C & D：模型参数与统计量（成员 2 输出 -> 成员 3, 4, 5 输入）
+# 接口 C & D：模型参数与统计量（成员 2 输出 -> 成员 3, 4, 5, 6 输入）
 FACTOR_WEIGHTS_PATH: Final[Path] = MODELS_DIR / "factor_weights.npy"
 SYMBOLS_PATH: Final[Path] = MODELS_DIR / "symbols.json"
 FACTOR_MEANS_PATH: Final[Path] = MODELS_DIR / "factor_means.npy"
 FACTOR_COV_PATH: Final[Path] = MODELS_DIR / "factor_cov.npy"
 
-# 接口 E：模拟试验样本与风险测度指标（成员 3 输出 -> 成员 4, 5 输入）
+# 接口 E：模拟试验样本与风险测度指标（成员 3 输出 -> 成员 4, 5, 6 输入）
 TRIALS_PATH: Final[Path] = TRIALS_DIR / "trials.parquet"
 VAR_CVAR_SUMMARY_PATH: Final[Path] = TABLES_DIR / "var_cvar_summary.json"
 
-# 接口 F & 各模块统计汇总报表（成员 1, 2, 4, 5 输出 -> 组长汇总入报告）
+# 接口 F & 各模块统计汇总报表（成员 1, 2, 4, 5, 6 输出 -> 组长汇总入报告）
 DATA_CLEANING_SUMMARY_PATH: Final[Path] = TABLES_DIR / "data_cleaning_summary.csv"
 FACTOR_CORRELATION_PATH: Final[Path] = TABLES_DIR / "factor_correlation.csv"
 OLS_VALIDATION_SUMMARY_PATH: Final[Path] = TABLES_DIR / "ols_validation_summary.csv"
 EVAL_BACKTEST_SUMMARY_PATH: Final[Path] = TABLES_DIR / "eval_backtest_summary.json"
+MODEL_IMPROVEMENT_SUMMARY_PATH: Final[Path] = TABLES_DIR / "model_improvement_summary.json"
 BENCHMARK_RESULTS_PATH: Final[Path] = TABLES_DIR / "benchmark_results.csv"
 
 # ==============================================================================
@@ -75,7 +76,7 @@ ALPHA: Final[float] = 0.05             # 风险置信分位数阈值（5% VaR / 
 BOOTSTRAP_ITERATIONS: Final[int] = 100
 
 # ==============================================================================
-# 3. 并行开发标准 Mock 约定参数（阶段 2 供成员 2–5 独立调试使用）
+# 3. 并行开发标准 Mock 约定参数（阶段 2 供成员 2–6 独立调试使用）
 # ==============================================================================
 MOCK_NUM_STOCKS: Final[int] = 100      # N = 100
 MOCK_NUM_DAYS: Final[int] = 1250       # T = 1250
