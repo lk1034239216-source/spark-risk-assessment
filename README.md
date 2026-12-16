@@ -26,7 +26,7 @@ spark-risk-assessment/
 │   ├── 05_model_improve.py            # 成员 5：模型缺陷分析与改进对照实验（厚尾 t 分布/加权组合）
 │   └── 06_benchmark.py                # 成员 6：Spark 并行性能调优与收敛性压测
 ├── data/                              # 数据资产目录（Git 忽略原始与中间大文件）
-│   ├── raw/                           # 原始股票与市场指数 CSV 文件
+│   ├── raw/                           # 离线数据包（stocks/ 与 factors/ 目录）
 │   └── processed/                     # 接口 A/B：对齐清洗后的收益率 Parquet 文件
 ├── artifacts/                         # 中间计算产物与权重矩阵（Git 忽略大文件）
 │   ├── models/                        # 接口 C/D：回归系数矩阵、均值向量、协方差矩阵、标的清单
@@ -76,9 +76,9 @@ python -m scripts.test_env
 
 | 参数常量名 | 固定设定值 | 含义说明 |
 | :--- | :--- | :--- |
-| `START_DATE` / `END_DATE` | `"2009-10-23"` ～ `"2014-10-23"` | 5 年历史回测起止日期（闭区间） |
-| `MIN_TRADING_DAYS` | `1310` | 单只股票最低有效交易日阈值 |
-| `FACTOR_SYMBOLS` | `["^GSPC", "^IXIC", "^TYX", "^FVX"]` | 4 大市场因素代码（k=4，严格保序） |
+| `START_DATE` / `END_DATE` | `"2008-12-31"` ～ `"2013-12-31"` | 5 年历史回测起止日期（闭区间，匹配离线数据包） |
+| `MIN_TRADING_DAYS` | `1250` | 单只股票最低有效交易日阈值（5 年 * ~250 交易日） |
+| `FACTOR_SYMBOLS` | `["TLT", "CRED", "GLD"]` | 3 大市场因素代码（k=3，严格保序：20+年美债ETF、信用债ETF、黄金ETF） |
 | `WINDOW_DAYS` | `10` | 两周持有期滑动窗口跨度（10 个连续交易日） |
 | `BASE_SEED` | `1496` | 蒙特卡罗伪随机数发生器基准种子 |
 | `PARALLELISM` | `100` | Spark 基准并行分区数 |
@@ -91,7 +91,7 @@ python -m scripts.test_env
 
 ### 4.1 阶段 2 并行开发 Mock 数据（成员 2–6）
 
-在成员 1 的真实清洗数据落盘前，成员 2–6 可先生成符合接口规范的标准 Mock 数据（$N=100, T=1250, k=4, M=10000$）进行独立调试：
+在成员 1 的真实清洗数据落盘前，成员 2–6 可先生成符合接口规范的标准 Mock 数据（$N=100, T=1250, k=3, M=10000$）进行独立调试：
 
 ```bash
 python -m scripts.generate_mock_data
@@ -134,7 +134,7 @@ python -m src.06_benchmark
 | :--- | :--- | :--- | :--- |
 | **组长** | 全局管控、代码验收与报告撰写 | 全体 `outputs/*` | `src/config.py`、`requirements.txt`、`README.md`、`report/final_report.docx` |
 | **成员 1** | `src/01_data_prep.py` | `data/raw/*` | `stocks_returns.parquet`、`factors_returns.parquet`、`data_cleaning_summary.csv`、`01_data_prep_note.md` |
-| **成员 2** | `src/02_modeling.py` | 接口 A、B | `factor_weights.npy` `(N,13)`、`symbols.json`、`factor_means.npy` `(4,)`、`factor_cov.npy` `(4,4)`、`factor_correlation.csv`、`ols_validation_summary.csv`、`factor_kde_distributions.png`、`02_modeling_note.md` |
+| **成员 2** | `src/02_modeling.py` | 接口 A、B | `factor_weights.npy` `(N,10)`、`symbols.json`、`factor_means.npy` `(3,)`、`factor_cov.npy` `(3,3)`、`factor_correlation.csv`、`ols_validation_summary.csv`、`factor_kde_distributions.png`、`02_modeling_note.md` |
 | **成员 3** | `src/03_spark_sim.py` | 接口 C、D | `trials.parquet`、`var_cvar_summary.json`、`03_spark_sim_note.md` |
 | **成员 4** | `src/04_evaluation.py` | 接口 A、E | `portfolio_return_kde.png`、`bootstrap_ci_distribution.png`、`eval_backtest_summary.json`、`04_evaluation_note.md` |
 | **成员 5** | `src/05_model_improve.py` | 接口 A、C、D、E | `model_improvement_comparison.png`、`portfolio_weighting_sensitivity.png`、`model_improvement_summary.json`、`05_model_improve_note.md` |

@@ -7,11 +7,11 @@
     - data/processed/factors_returns.parquet
 
 输出（接口 C / D 与分析产物）：
-    - artifacts/models/factor_weights.npy   (float64, shape=(N, 13): [截距, 平方x4, 平方根x4, 原始x4])
+    - artifacts/models/factor_weights.npy   (float64, shape=(N, 10): [截距, 平方x3, 平方根x3, 原始x3])
     - artifacts/models/symbols.json         (长度 N 的股票代码列表，与权重矩阵行顺序严格一致)
-    - artifacts/models/factor_means.npy     (float64, shape=(4,))
-    - artifacts/models/factor_cov.npy       (float64, shape=(4, 4), 对称正定协方差矩阵)
-    - outputs/tables/factor_correlation.csv
+    - artifacts/models/factor_means.npy     (float64, shape=(3,))
+    - artifacts/models/factor_cov.npy       (float64, shape=(3, 3), 对称正定协方差矩阵)
+    - outputs/tables/factor_correlation.csv (3x3 皮尔森相关系数矩阵)
     - outputs/tables/ols_validation_summary.csv
     - outputs/figures/factor_kde_distributions.png (300 DPI)
     - outputs/notes/02_modeling_note.md
@@ -26,14 +26,14 @@ from src import config
 
 
 def featurize(factor_returns: np.ndarray) -> np.ndarray:
-    """按接口 C 规范构造 12 维非线性特征矩阵。
+    """按接口 C 规范构造 9 维非线性特征矩阵（k=3 市场因素）。
 
     参数:
-        factor_returns: shape 为 (T, 4) 的市场因素收益率矩阵，列顺序与 config.FACTOR_SYMBOLS 一致。
+        factor_returns: shape 为 (T, 3) 的市场因素收益率矩阵，列顺序与 config.FACTOR_SYMBOLS 一致。
 
     返回:
-        shape 为 (T, 12) 的特征矩阵，列顺序为：
-        [sign(x)*x^2 (4列), sign(x)*sqrt(|x|) (4列), 原始收益率 x (4列)]。
+        shape 为 (T, 9) 的特征矩阵，列顺序为：
+        [sign(x)*x^2 (3列), sign(x)*sqrt(|x|) (3列), 原始收益率 x (3列)]。
     """
     squared = np.sign(factor_returns) * (factor_returns ** 2)
     sqrt_abs = np.sign(factor_returns) * np.sqrt(np.abs(factor_returns))

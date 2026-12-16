@@ -3,12 +3,12 @@
 
 输入：
     - src.config 全局常量与路径
-    - data/raw/stocks/*.csv        原始股票日线 CSV（Date,Open,High,Low,Close,Volume）
-    - data/raw/factors/*.csv       市场因素 CSV（TLT/GLD/CRED）
+    - data/raw/stocks/ 与 data/raw/factors/ 下的离线数据包 CSV
+      （注意离线 CSV 表头为 Date,Open,High,Low,Close,Volume，日期通常为倒序 DD-Mon-YY）
 
 输出（接口 A / B 与统计摘要）：
-    - data/processed/stocks_returns.parquet   首列 date 升序 + N 列股票 float64，无 NaN/Inf
-    - data/processed/factors_returns.parquet  首列 date 对齐 + 3 列因素 float64，无 NaN/Inf
+    - data/processed/stocks_returns.parquet  (首列 date 升序 + N 列股票 float64，无 NaN/Inf)
+    - data/processed/factors_returns.parquet (首列 date 对齐 + 3 列按 FACTOR_SYMBOLS=["TLT","CRED","GLD"] 顺序 float64)
     - outputs/tables/data_cleaning_summary.csv
     - outputs/notes/01_data_prep_note.md
 
@@ -40,21 +40,30 @@ from src import config
 
 
 # ==============================================================================
-# 常量
+# 常量（因素符号/文件名均从 config 读取，严格保序）
 # ==============================================================================
 STOCKS_RAW_DIR: Path = config.RAW_DATA_DIR / "stocks"
 FACTORS_RAW_DIR: Path = config.RAW_DATA_DIR / "factors"
 
-# 因素定义（组长已确认使用 3 因素：TLT/GLD/CRED）
-FACTOR_SYMBOLS: List[str] = ["TLT", "GLD", "CRED"]
-FACTOR_FILES: Dict[str, str] = {
-    "TLT":  "TLT.csv",   # 20+年期美国国债 ETF
-    "GLD":  "GLD.csv",   # 黄金 ETF
-    "CRED": "CRED.csv",  # JPMorgan 信用债券 ETF
-}
+# 因素定义直接取自 config（组长已锁定：["TLT", "CRED", "GLD"]，严格保序）
+FACTOR_SYMBOLS: List[str] = list(config.FACTOR_SYMBOLS)
+# 文件名优先用 config.FACTOR_FILE_MAP（URL 编码名），兼容本地简写名（TLT.csv 等）
+FACTOR_FILE_MAP: Dict[str, str] = dict(getattr(config, "FACTOR_FILE_MAP", {}))
 
 START_DT = datetime.strptime(config.START_DATE, "%Y-%m-%d")
 END_DT_CONFIG = datetime.strptime(config.END_DATE, "%Y-%m-%d")
+
+
+def _factor_file_for_symbol(symbol: str) -> Optional[Path]:
+    """返回因素符号对应的 CSV 文件路径（兼容 config 映射名与本地简写名）。"""
+    candidates: List[Path] = []
+    if symbol in FACTOR_FILE_MAP:
+        candidates.append(FACTORS_RAW_DIR / FACTOR_FILE_MAP[symbol])
+    candidates.append(FACTORS_RAW_DIR / (symbol + ".csv"))
+    for c in candidates:
+        if c.exists():
+            return c
+    return None
 
 
 # ==============================================================================
@@ -190,9 +199,10 @@ def main() -> None:
     factor_last_dates: List[datetime] = []
 
     for sym in FACTOR_SYMBOLS:
-        fpath = FACTORS_RAW_DIR / FACTOR_FILES[sym]
-        if not fpath.exists():
-            print(f"  [ERROR] 缺失: {sym} -> {fpath}")
+        fpath = _factor_file_for_symbol(sym)
+        if fpath is None:
+            print(f"  [ERROR] 缺失: {sym}（查找了 {FACTORS_RAW_DIR} 下 "
+                  f"{FACTOR_FILE_MAP.get(sym, sym+'.csv')} 与 {sym}.csv）")
             sys.exit(1)
         df = load_ohlc_csv(fpath)
         if df is None or df.empty:
@@ -438,11 +448,13 @@ def main() -> None:
 ## 数据来源
 
 - **股票数据**：`data/raw/stocks/` 下 {raw_stock_count} 只股票日线 CSV（来源：sryza/aas 参考仓库 ch09-risk stocks.zip，Yahoo Finance 历史数据，2000-2013）。
-- **市场因素**：{', '.join(FACTOR_SYMBOLS)}（TLT=20+年国债ETF、GLD=黄金ETF、CRED=信用债ETF），数据止于 2013-12-31。
+- **市场因素**：{', '.join(FACTOR_SYMBOLS)}（TLT=20+年美债ETF、CRED=信用债ETF、GLD=黄金ETF），
+  文件名按 config.FACTOR_FILE_MAP 映射，数据止于 2013-12-31。
 
 ## 因素说明
 
-本模块使用 3 因素（TLT/GLD/CRED），组长已确认。config.FACTOR_SYMBOLS 待组长更新。
+因素符号、顺序与文件名均从 config 读取（FACTOR_SYMBOLS=["TLT","CRED","GLD"]，严格保序），
+与组长 2026-12-14 更新的规划书（commit c255eb7）一致。
 
 ## 数据边界说明
 
