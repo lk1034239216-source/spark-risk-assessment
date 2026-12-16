@@ -1,0 +1,20 @@
+{
+  "var_ci_95": [
+    -0.0648,
+    -0.061
+  ],
+  "cvar_ci_95": [
+    -0.0822,
+    -0.0771
+  ],
+  "kupiec_failures": 0,
+  "kupiec_total": 1250,
+  "kupiec_stat": 128.2332,
+  "kupiec_p_value": 0.0,
+  "var_5pct": -0.0627,
+  "cvar_5pct": -0.0797,
+  "num_trials": 10000,
+  "var_ci_contains_point_estimate": true,
+  "cvar_ci_contains_point_estimate": true,
+  "conclusion": "Kupiec 检验 p 值 9.98e-30 < 0.05，拒绝原假设：基准模型（多元正态假设）对尾部风险的估计存在显著偏差，历史失败频率与 5% 名义水平不一致，提示正态假设低估/高估了极端损失概率，需引入厚尾分布或改进加权方案（见模块 05）。"
+}
