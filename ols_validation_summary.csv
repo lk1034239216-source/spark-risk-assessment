@@ -1,0 +1,14 @@
+metric,value
+num_stocks_N,1806
+num_observations_T,1295
+num_factors_k,3
+split_ratio,0.80
+train_rows,1036
+test_rows,259
+train_mse,0.009515
+test_mse,0.007430
+train_mean_r2,0.1362
+test_mean_r2,-0.1791
+cov_min_eigval,6.875524e-05
+weights_has_nan,PASS
+weights_shape,"(1806, 10)"
