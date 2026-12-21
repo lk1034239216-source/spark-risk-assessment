@@ -3,7 +3,7 @@
   "parallelism": 100,
   "base_seed": 1496,
   "alpha": 0.05,
-  "var_5pct": 0.0391,
-  "cvar_5pct": 0.0362,
-  "runtime_sec": 91.23
+  "var_5pct": -0.0302,
+  "cvar_5pct": -0.0403,
+  "runtime_sec": 103.86
 }

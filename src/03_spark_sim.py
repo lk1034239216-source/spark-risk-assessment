@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -277,13 +278,16 @@ def run_monte_carlo_simulation(
             if variable is not None:
                 variable.unpersist()
 
-    if save_trials:
-        config.ensure_project_dirs()
-        trials.write.mode("overwrite").parquet(str(config.TRIALS_PATH))
-
-    trials.unpersist()
-    if owns_session:
-        spark.stop()
+    sink = None
+    try:
+        if save_trials:
+            config.ensure_project_dirs()
+            sink = write_trials_parquet(trials, config.TRIALS_PATH)
+            print(f"[OK] trials 落盘方式：{sink}", flush=True)
+        trials.unpersist()
+    finally:
+        if owns_session:
+            spark.stop()
 
     summary = {
         "num_trials": int(num_trials),
@@ -296,6 +300,42 @@ def run_monte_carlo_simulation(
     }
     validate_summary(summary)
     return summary
+
+
+def write_trials_parquet(trials: Any, output_path: Path) -> str:
+    """把单列 trials 结果落盘为 parquet，返回实际使用的写出方式。
+
+    优先使用 Spark 分布式写出（集群/完整 Hadoop 环境）。在 Windows 本地缺少
+    hadoop.dll/winutils 时，FileOutputCommitter 提交阶段会抛
+    UnsatisfiedLinkError(NativeIO$Windows.access0)；此时计算已完成，回退为
+    collect 单列浮点数到 Driver，再用 pyarrow/pandas 写为 schema 完全一致的
+    单列 parquet，保证接口 E 可交付、成员 4 无感知。
+    """
+    output_path = Path(output_path)
+    try:
+        trials.write.mode("overwrite").parquet(str(output_path))
+        return "spark"
+    except Exception as exc:  # noqa: BLE001 - 本地 Hadoop 原生库缺失等提交期错误
+        print(
+            f"[WARN] Spark 分布式写 parquet 失败（{type(exc).__name__}: {str(exc)[:200]}）；"
+            "回退为 collect + pyarrow 本地落盘。",
+            flush=True,
+        )
+        values = trials.rdd.map(lambda row: float(row[0])).collect()
+
+        if output_path.exists() or output_path.is_symlink():
+            if output_path.is_dir() and not output_path.is_symlink():
+                shutil.rmtree(output_path)
+            else:
+                output_path.unlink()
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+
+        import pandas as pd
+
+        pd.DataFrame({"trial_return": np.asarray(values, dtype=np.float64)}).to_parquet(
+            output_path, index=False
+        )
+        return "collect-pyarrow"
 
 
 def plot_return_distribution(
