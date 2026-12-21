@@ -1,0 +1,9 @@
+mode,parallelism,num_trials,runtime_sec,var_5pct,cvar_5pct
+python_loop,1,100000,7.32,0.0391,0.0362
+spark_loop,4,100000,8.38,0.0392,0.0362
+spark_numpy,4,100000,3.14,0.0392,0.0362
+spark_numpy,16,100000,10.94,0.0392,0.0362
+spark_numpy,64,100000,43.57,0.0390,0.0361
+spark_numpy,100,100000,70.18,0.0390,0.0361
+spark_numpy,100,10000,63.14,0.0392,0.0363
+spark_numpy,100,1000000,63.84,0.0391,0.0362
