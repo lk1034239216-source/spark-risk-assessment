@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -133,6 +134,38 @@ def plan_partitions(num_trials: int, parallelism: int, base_seed: int) -> List[T
     return plan
 
 
+SUMMARY_KEYS = (
+    "num_trials",
+    "parallelism",
+    "base_seed",
+    "alpha",
+    "var_5pct",
+    "cvar_5pct",
+    "runtime_sec",
+)
+
+
+def validate_summary(summary: Dict[str, Any]) -> None:
+    """校验接口 E 的七键 summary 字段完整、类型与数值合法（拒绝 NaN/Inf 落盘）。"""
+    missing = [key for key in SUMMARY_KEYS if key not in summary]
+    if missing:
+        raise ValueError(f"summary 缺少字段：{missing}")
+    if not isinstance(summary["num_trials"], int) or summary["num_trials"] <= 0:
+        raise ValueError("num_trials 必须为正整数")
+    if not isinstance(summary["parallelism"], int) or summary["parallelism"] <= 0:
+        raise ValueError("parallelism 必须为正整数")
+    if not isinstance(summary["base_seed"], int):
+        raise ValueError("base_seed 必须为整数")
+    if not 0.0 < float(summary["alpha"]) < 1.0:
+        raise ValueError("alpha 必须位于 (0, 1)")
+    for key in ("var_5pct", "cvar_5pct", "runtime_sec"):
+        value = float(summary[key])
+        if not np.isfinite(value):
+            raise ValueError(f"{key} 必须为有限数值，实际为 {summary[key]!r}")
+    if float(summary["runtime_sec"]) < 0.0:
+        raise ValueError("runtime_sec 不能为负")
+
+
 def run_monte_carlo_simulation(
     factor_weights: np.ndarray,
     factor_means: np.ndarray,
@@ -143,6 +176,7 @@ def run_monte_carlo_simulation(
     alpha: float = config.ALPHA,
     spark: Optional[Any] = None,
     save_trials: bool = True,
+    master: Optional[str] = None,
 ) -> Dict[str, Any]:
     """可复用的 PySpark 分布式蒙特卡罗模拟核心函数（供本模块主流程与成员 6 压测调用）。
 
@@ -156,6 +190,9 @@ def run_monte_carlo_simulation(
         alpha: 风险分位数阈值（默认 0.05）。
         spark: 可选的已有 SparkSession；若为 None 则在函数内创建并管理。
         save_trials: 是否将 trials 写入 config.TRIALS_PATH（成员 6 压测时通常设为 False）。
+        master: 自建 SparkSession 时使用的 master URL；为 None 时依次读取环境变量
+            SPARK_MASTER_URL，最后回退 local[*]。通过 spark-submit 提交且外部已指定
+            master 时，应传入已有 spark 或设置该参数，避免被 local[*] 覆盖。
 
     返回:
         包含 num_trials, parallelism, base_seed, alpha, var_5pct, cvar_5pct, runtime_sec 的字典。
@@ -181,9 +218,10 @@ def run_monte_carlo_simulation(
 
     owns_session = spark is None
     if owns_session:
+        master_url = master or os.environ.get("SPARK_MASTER_URL") or "local[*]"
         spark = (
             SparkSession.builder.appName("RiskAssessmentMonteCarlo")
-            .master("local[*]")
+            .master(master_url)
             .config("spark.ui.showConsoleProgress", "false")
             .config("spark.sql.shuffle.partitions", str(max(1, int(parallelism))))
             .getOrCreate()
@@ -247,7 +285,7 @@ def run_monte_carlo_simulation(
     if owns_session:
         spark.stop()
 
-    return {
+    summary = {
         "num_trials": int(num_trials),
         "parallelism": int(parallelism),
         "base_seed": int(base_seed),
@@ -256,6 +294,70 @@ def run_monte_carlo_simulation(
         "cvar_5pct": round(cvar_value, 4),
         "runtime_sec": round(float(runtime_sec), 2),
     }
+    validate_summary(summary)
+    return summary
+
+
+def plot_return_distribution(
+    trial_returns: np.ndarray,
+    output_path: Path,
+    var_value: float,
+    cvar_value: float,
+    subtitle: str = "",
+) -> Path:
+    """绘制蒙特卡罗组合回报分布直方图并以 300 DPI 落盘（任务书第五章素材）。"""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    values = np.asarray(trial_returns, dtype=np.float64).ravel()
+    values = values[np.isfinite(values)]
+    if values.size == 0:
+        raise ValueError("没有可用于绘图的有效回报样本")
+
+    plt.rcParams["axes.unicode_minus"] = False
+    plt.rcParams["font.sans-serif"] = list(config.SANS_SERIF_FONTS)
+
+    fig, ax = plt.subplots(figsize=(9, 5.5))
+    ax.hist(
+        values,
+        bins=80,
+        density=True,
+        color="#4C78A8",
+        edgecolor="white",
+        linewidth=0.4,
+        alpha=0.85,
+    )
+    ax.axvline(
+        float(var_value),
+        color="#D62728",
+        linestyle="--",
+        linewidth=1.8,
+        label=f"5% VaR = {float(var_value):.4f}",
+    )
+    ax.axvline(
+        float(cvar_value),
+        color="#FF7F0E",
+        linestyle="--",
+        linewidth=1.8,
+        label=f"5% CVaR = {float(cvar_value):.4f}",
+    )
+    ax.set_xlabel("组合两周收益率")
+    ax.set_ylabel("概率密度")
+    title = "蒙特卡罗模拟组合回报分布"
+    if subtitle:
+        title += "\n" + subtitle
+    ax.set_title(title, fontsize=13)
+    ax.legend(loc="best", framealpha=0.9)
+    ax.grid(alpha=0.25)
+    fig.tight_layout()
+
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(output_path, dpi=config.FIGURE_DPI)
+    plt.close(fig)
+    return output_path
 
 
 def main(argv: Optional[List[str]] = None) -> None:
@@ -264,6 +366,12 @@ def main(argv: Optional[List[str]] = None) -> None:
     parser.add_argument("--trials", type=int, default=config.NUM_TRIALS, help="总试验次数")
     parser.add_argument("--parallelism", type=int, default=config.PARALLELISM, help="Spark 分区数")
     parser.add_argument("--no-save", action="store_true", help="只做模拟，不写 trials.parquet（压测用）")
+    parser.add_argument("--no-plot", action="store_true", help="不生成回报分布直方图")
+    parser.add_argument(
+        "--master",
+        default=None,
+        help="自建 SparkSession 的 master URL；默认取 SPARK_MASTER_URL，再回退 local[*]",
+    )
     args = parser.parse_args(argv)
 
     config.ensure_project_dirs()
@@ -279,17 +387,38 @@ def main(argv: Optional[List[str]] = None) -> None:
         num_trials=args.trials,
         parallelism=args.parallelism,
         save_trials=not args.no_save,
+        master=args.master,
     )
+    validate_summary(summary)
 
     config.VAR_CVAR_SUMMARY_PATH.write_text(
-        json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
+        json.dumps(summary, ensure_ascii=False, indent=2, allow_nan=False),
+        encoding="utf-8",
     )
+
+    figure_path = None
+    if not args.no_save and not args.no_plot:
+        import pandas as pd
+
+        trial_returns = pd.read_parquet(config.TRIALS_PATH)["trial_return"].to_numpy(dtype=np.float64)
+        figure_path = plot_return_distribution(
+            trial_returns,
+            config.FIGURES_DIR / "monte_carlo_return_hist.png",
+            var_value=summary["var_5pct"],
+            cvar_value=summary["cvar_5pct"],
+            subtitle=(
+                f"N={weights.shape[0]} 只标的 · {summary['num_trials']:,} 次试验 · "
+                f"α={summary['alpha']} · 基准种子 {summary['base_seed']}"
+            ),
+        )
 
     print(f"[OK] 5% VaR  = {summary['var_5pct']}")
     print(f"[OK] 5% CVaR = {summary['cvar_5pct']}")
     print(f"[OK] 耗时    = {summary['runtime_sec']} s")
     if not args.no_save:
         print(f"[OK] 已写入 {config.TRIALS_PATH}")
+    if figure_path is not None:
+        print(f"[OK] 已写入 {figure_path}")
     print(f"[OK] 已写入 {config.VAR_CVAR_SUMMARY_PATH}")
 
     if summary["cvar_5pct"] <= summary["var_5pct"] < 0:
@@ -298,8 +427,8 @@ def main(argv: Optional[List[str]] = None) -> None:
         print(
             "[WARN] 未满足 CVaR <= VaR < 0："
             f"VaR={summary['var_5pct']}, CVaR={summary['cvar_5pct']}。"
-            "Mock 数据的因素均值为正时组合回报分布整体右偏，可能出现 VaR > 0；"
-            "切换真实数据后需重新核验。"
+            "当前模型参数若来自 generate_mock_data 的随机系数与正均值，组合回报会整体平移为正；"
+            "需以成员 2 对真实行情拟合的 factor_weights/means/cov 重跑后再核验。"
         )
 
 
