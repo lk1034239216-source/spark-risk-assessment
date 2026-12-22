@@ -483,7 +483,10 @@ def simulate_portfolio_returns(
                 remaining -= n
 
     try:
-        rdd = sc.parallelize(plan, numSlices=len(plan)).mapPartitions(_simulate)
+        # 保留全部随机分区及顺序；本地可合并调度，减少 Windows 启动 Python 进程的开销。
+        partitions = sc.parallelize(plan, numSlices=len(plan))
+        tasks = int(sc.getConf().get("spark.member05.tasks", str(len(plan))))
+        rdd = partitions.coalesce(min(len(plan), tasks)).mapPartitions(_simulate)
         raw_values = rdd.collect()
     finally:
         for handle in (weights_bc, means_bc, cov_bc, chol_bc):
@@ -630,7 +633,10 @@ def plot_model_improvement_comparison(
     ax.set_xticklabels([SCHEME_LABELS[name] for name in equal_schemes], rotation=20, ha="right")
     ax.set_title("(b) 厚尾改进的 VaR / CVaR 对比")
     ax.set_ylabel("风险测度值（小数）")
-    ax.set_ylim(0, max(max(var_values), max(cvar_values)) * 1.55 + 0.005)
+    low = min([0.0] + var_values + cvar_values)
+    high = max([0.0] + var_values + cvar_values)
+    span = max(high - low, 1e-6)
+    ax.set_ylim(low - 0.15 * span, high + 0.23 * span)
     ax.legend(fontsize=8, loc="upper center", ncol=2)
 
     # (c) Kupiec 失败次数与 p 值
@@ -646,7 +652,7 @@ def plot_model_improvement_comparison(
         ax.text(
             bar.get_x() + bar.get_width() / 2.0,
             height,
-            _format_p_value(p_value),
+            f"{int(height)}\n{_format_p_value(p_value)}",
             ha="center",
             va="bottom",
             fontsize=8,
@@ -727,7 +733,10 @@ def plot_weighting_sensitivity(
     ax.axhline(config.ALPHA, color="#d62728", linestyle=":", linewidth=1.5,
                label=f"显著性水平 {config.ALPHA:.2f}")
     observed_p_max = max(equal_p + weighted_p + [float(config.ALPHA)])
-    ax.set_ylim(0.0, min(1.0, max(0.1, observed_p_max * 1.15)))
+    if min(equal_p + weighted_p + [normal_equal["kupiec_p_value"], normal_weighted["kupiec_p_value"]]) > 0:
+        ax.set_yscale("log")
+    else:
+        ax.set_ylim(0.0, min(1.0, max(0.1, observed_p_max * 1.15)))
     ax.set_xticks(dfs)
     ax.set_xlabel("多元 t 分布自由度 df")
     ax.set_ylabel("Kupiec POF p 值")
@@ -760,6 +769,8 @@ def write_note(
         changes.append("更接近" if delta < 0 else "更偏离" if delta > 0 else "偏差不变")
     conclusion = ("模拟输入只用于验证流程，无法据此判断真实风险。" if is_mock else
                   f"相对名义突破率，厚尾方案{changes[0]}，加权方案{changes[1]}。")
+    if not is_mock and changes == ["更偏离", "更偏离"]:
+        conclusion = "两种方案的突破率均比基准更偏离名义水平 5%，未改善 VaR 校准。"
     note = (
         "# 模块 05｜模型改进对照实验" + ("（Mock 验证，禁止终交）" if is_mock else "") + "\n\n"
         "正态因子可能低估极端波动，等权配置忽略个股风险差异。保持因子均值和协方差不变，"
