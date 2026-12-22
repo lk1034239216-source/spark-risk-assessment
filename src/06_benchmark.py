@@ -65,7 +65,15 @@ CONVERGENCE_SCALES: Tuple[int, ...] = (
 CONVERGENCE_PARALLELISM: int = config.PARALLELISM
 REFERENCE_SAMPLE_TRIALS: int = 2 * config.NUM_TRIALS
 BOOTSTRAP_ITERATIONS: int = 100
-SPARK_RUN_ATTEMPTS: int = 3
+SPARK_RUN_ATTEMPTS: int = 5
+SPARK_MASTER: str = "local[4]"
+TEST_HARDWARE_NOTE: str = (
+    "测试环境（2026-12-22）：LENOVO 83DF，Intel Core i9-14900HX"
+    "（24 个物理核 / 32 个逻辑线程），16 GB 内存，Windows 11 家庭版 "
+    "10.0.26300；Python 3.13.7、PySpark 3.5.10、OpenJDK 17.0.18；"
+    "Spark master=local[4]（4 个并发任务槽，与成员 3 百万次锁数口径一致，"
+    "用于控制 16 GB 内存下 N=1806 的峰值占用），并行度为 RDD 分区数。"
+)
 
 # 控制单机参考样本的峰值内存（instrument_returns 约为 batch × N × 8 字节）
 DIRECT_SAMPLE_MAX_BATCH: int = 200_000
@@ -379,7 +387,7 @@ def _create_spark_session() -> Any:
     )
     spark = (
         SparkSession.builder.appName("RiskAssessmentBenchmark")
-        .master("local[*]")
+        .master(SPARK_MASTER)
         .config("spark.ui.showConsoleProgress", "false")
         .config(
             "spark.sql.shuffle.partitions",
@@ -387,6 +395,9 @@ def _create_spark_session() -> Any:
         )
         .config("spark.pyspark.python", Path(sys.executable).as_posix())
         .config("spark.executorEnv.PYTHONPATH", worker_pythonpath)
+        .config("spark.python.worker.reuse", "true")
+        .config("spark.core.connection.ack.wait.timeout", "180s")
+        .config("spark.network.timeout", "240s")
         .getOrCreate()
     )
     spark.sparkContext.setLogLevel("ERROR")
@@ -894,9 +905,12 @@ def _write_note(
     lines.append("")
     lines.append("## 实验设置")
     lines.append(
-        f"- 模型：阶段 2 Mock 因子模型参数（N={num_stocks}，k={num_factors}）；"
-        "真实清洗数据与成员 2 的模型合入后需要重跑本模块。"
+        f"- 数据与模型：成员 2 真实拟合模型参数（N={num_stocks}，k={num_factors}，"
+        f"因素 {'/'.join(config.FACTOR_SYMBOLS)}）；factor_weights 形状 "
+        f"({num_stocks}, {3 * num_factors + 1})、factor_means 形状 ({num_factors},)、"
+        f"factor_cov 形状 ({num_factors}, {num_factors})。本次为终版真实数据重跑。"
     )
+    lines.append(f"- {TEST_HARDWARE_NOTE}")
     lines.append(
         f"- 模式对比与并行度实验：试验次数 M={MODE_COMPARISON_TRIALS:,}；"
         f"并行度档位 {PARALLELISM_LEVELS}；Spark 模式在 M={PARALLELISM_SWEEP_TRIALS:,} 下的数据见 "
@@ -919,7 +933,7 @@ def _write_note(
         f"单机纯 Python 循环 {python_row['runtime_sec']:.2f} s，"
         f"Spark 循环 {spark_loop_row['runtime_sec']:.2f} s，"
         f"Spark + NumPy 向量化 {spark_numpy_row['runtime_sec']:.2f} s；"
-        f"本次 Mock 规模下最快的是 `{fastest_mode}`。"
+        f"本次真实规模下最快的是 `{fastest_mode}`。"
     )
     max_level = max(sweep_rows)
     scale_labels = " / ".join(f"{scale:,}" for scale in scales)
@@ -928,7 +942,7 @@ def _write_note(
         f"- 并行度实验（M={PARALLELISM_SWEEP_TRIALS:,}）："
         f"本机最快档位为并行度 {best_level}（{sweep_rows[best_level]['runtime_sec']:.2f} s）；"
         f"最大档位 {max_level} 时 {sweep_rows[max_level]['runtime_sec']:.2f} s，"
-        "说明本机小规模下 Spark 任务与 Python worker 启动开销不可忽略。"
+        "说明本机在当前规模下 Spark 任务与 Python worker 启动开销仍不可忽略。"
     )
     lines.append(
         f"- 规模实验：M={scale_labels} 的 Spark 耗时分别为 "
@@ -936,8 +950,8 @@ def _write_note(
     )
     if max_level < 200:
         lines.append(
-            "- 备注：本机尝试并行度 200 时触发 Python worker 回连超时，"
-            "故最终并行度扫描以默认 PARALLELISM=100 为最高档位。"
+            "- 备注：此前本机尝试并行度 200 时多次触发 Python worker 回连超时，"
+            "因此终版并行度扫描沿用 4/16/64/100 档位，以默认 PARALLELISM=100 为上限。"
         )
     lines.append(
         f"- VaR 相对标准误从 {var_errors[0]:.4f} 降至 {var_errors[-1]:.4f}，"
